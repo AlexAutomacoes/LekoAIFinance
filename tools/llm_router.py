@@ -1,6 +1,8 @@
 import os
 import json
 import logging
+import urllib.error
+import urllib.request
 from collections import defaultdict
 from dotenv import load_dotenv
 from groq import Groq, RateLimitError
@@ -11,16 +13,26 @@ from tools.db_manager import CATEGORIAS_PADRAO
 
 load_dotenv()
 
+GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY")
 GROQ_API_KEY = os.environ.get("GROQ_API_KEY")
 
-# Modelo da Groq usado em todas as chamadas. Centralizado aqui para facilitar troca
-# quando a Groq descontinua um modelo (ex.: o antigo "llama-3.3-70b-versatile" foi removido).
+# Motor principal: Gemini Flash-Lite (usa os créditos mensais do Google AI Pro e
+# evita o gargalo de cota da conta gratuita da Groq). A Groq continua abaixo como
+# reserva automática caso o Gemini oscile ou não esteja configurado no ambiente.
+GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-3.5-flash-lite")
+GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta/models"
+# O maxDuration da função na Vercel é de 10s: limitar o Gemini a 6s deixa ~4s de
+# folga para a Groq de reserva responder antes de o webhook estourar 504.
+GEMINI_TIMEOUT = 6
+
+# Reserva: modelo da Groq centralizado para facilitar troca quando ela descontinua
+# um modelo (ex.: o antigo "llama-3.3-70b-versatile" foi removido).
 GROQ_MODEL = os.environ.get("GROQ_MODEL", "openai/gpt-oss-120b")
 
 class LimiteIA(Exception):
     """
-    A Groq recusou a chamada por cota (HTTP 429). Não é falha do usuário nem do
-    código: quem chama deve avisar com clareza, em vez do "erro interno"
+    O provedor de IA recusou a chamada por cota (HTTP 429). Não é falha do usuário
+    nem do código: quem chama deve avisar com clareza, em vez do "erro interno"
     genérico — que faz a pessoa repetir a mensagem e gastar ainda mais cota.
 
     `diaria=True` é o teto do dia (tokens/requisições por dia), que demora a
@@ -29,6 +41,16 @@ class LimiteIA(Exception):
     def __init__(self, diaria: bool, detalhe: str = ""):
         super().__init__(detalhe)
         self.diaria = diaria
+
+
+def _chave_gemini() -> str | None:
+    val = os.environ.get("GEMINI_API_KEY") if "GEMINI_API_KEY" in os.environ else GEMINI_API_KEY
+    return (val or "").strip() or None
+
+
+def _chave_groq() -> str | None:
+    val = os.environ.get("GROQ_API_KEY") if "GROQ_API_KEY" in os.environ else GROQ_API_KEY
+    return (val or "").strip() or None
 
 
 def _chamar_groq(client, **kwargs):
@@ -46,9 +68,10 @@ def _chamar_groq(client, **kwargs):
 
 def _get_client():
     """Retorna uma instância do cliente Groq."""
-    if not GROQ_API_KEY:
+    chave = _chave_groq()
+    if not chave:
         raise Exception("GROQ_API_KEY não configurada no .env")
-    return Groq(api_key=GROQ_API_KEY)
+    return Groq(api_key=chave)
 
 def _logar_uso(response) -> None:
     """
@@ -68,13 +91,118 @@ def _logar_uso(response) -> None:
         logging.warning(f"não consegui ler o uso de tokens da Groq: {e}")
 
 
-def extract_transaction(text: str, categorias: list | None = None, editando: dict | None = None) -> dict:
+def _logar_uso_gemini(corpo: dict, modelo: str) -> None:
+    """Mesma telemetria de tokens para o Gemini (entrada, cache implícito e saída)."""
+    try:
+        uso = corpo.get("usageMetadata") or {}
+        logging.info(
+            "gemini tokens (%s): entrada=%s cache=%s saida=%s",
+            modelo,
+            uso.get("promptTokenCount"),
+            uso.get("cachedContentTokenCount"),
+            uso.get("candidatesTokenCount"),
+        )
+    except Exception as e:
+        logging.warning(f"não consegui ler o uso de tokens do Gemini: {e}")
+
+
+def _chamar_gemini(system_prompt: str, user_prompt: str, *, temperature: float,
+                   json_mode: bool, modelo: str | None = None) -> str:
     """
-    Usa a API do Groq (Llama-3.3) para converter a linguagem natural em um JSON estruturado.
+    Chama a REST API do Gemini via stdlib (urllib), sem adicionar SDK pesado ao
+    cold start da Vercel. A chave vai no header `x-goog-api-key` — nunca na URL,
+    para não vazar em logs.
+    """
+    chave = _chave_gemini()
+    if not chave:
+        raise RuntimeError("GEMINI_API_KEY não configurada no .env")
+
+    modelo_alvo = modelo or (os.environ.get("GEMINI_MODEL") or GEMINI_MODEL)
+    gen_cfg: dict = {"temperature": temperature}
+    if json_mode:
+        gen_cfg["responseMimeType"] = "application/json"
+
+    payload = json.dumps({
+        "systemInstruction": {"parts": [{"text": system_prompt}]},
+        "contents": [{"role": "user", "parts": [{"text": user_prompt}]}],
+        "generationConfig": gen_cfg,
+    }).encode("utf-8")
+
+    req = urllib.request.Request(
+        f"{GEMINI_API_BASE}/{modelo_alvo}:generateContent",
+        data=payload,
+        headers={
+            "Content-Type": "application/json",
+            "x-goog-api-key": chave,
+        },
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=GEMINI_TIMEOUT) as resp:
+            corpo = json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as e:
+        detalhe = e.read().decode("utf-8", "replace")[:400]
+        if e.code == 429:
+            minusculo = detalhe.lower()
+            diaria = any(p in minusculo for p in ("perday", "per_day", "per day", "daily"))
+            logging.warning("Gemini sem cota (%s): %s", "diária" if diaria else "por minuto", detalhe)
+            raise LimiteIA(diaria, detalhe) from e
+        raise RuntimeError(f"Gemini HTTP {e.code}: {detalhe}") from e
+
+    _logar_uso_gemini(corpo, modelo_alvo)
+
+    candidatos = corpo.get("candidates") or []
+    partes = ((candidatos[0].get("content") or {}).get("parts") or []) if candidatos else []
+    texto = "".join(p.get("text", "") for p in partes if not p.get("thought")).strip()
+    if not texto:
+        raise RuntimeError("Gemini retornou resposta vazia.")
+    return texto
+
+
+def _parsear_json(texto: str) -> dict:
+    limpo = texto.strip()
+    if limpo.startswith("```"):
+        linhas = limpo.splitlines()
+        if len(linhas) >= 3 and linhas[-1].strip() == "```":
+            limpo = "\n".join(linhas[1:-1]).strip()
+    try:
+        dados = json.loads(limpo)
+    except json.JSONDecodeError as e:
+        raise Exception(f"A IA não retornou um JSON válido: {texto}") from e
+    if not isinstance(dados, dict):
+        raise Exception(f"A IA não retornou um objeto JSON: {texto}")
+    return dados
+
+
+def _completar_groq(system_prompt: str, user_prompt: str, *, temperature: float, json_mode: bool) -> str:
+    client = _get_client()
+    kwargs = {
+        "messages": [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": user_prompt},
+        ],
+        "model": os.environ.get("GROQ_MODEL", GROQ_MODEL),
+        "temperature": temperature,
+    }
+    if json_mode:
+        kwargs["response_format"] = {"type": "json_object"}
+    response = _chamar_groq(client, **kwargs)
+    _logar_uso(response)
+    return response.choices[0].message.content.strip()
+
+
+def extract_transaction(text: str, categorias: list | None = None,
+                        editando: dict | None = None, *,
+                        provedor: str | None = None) -> dict:
+    """
+    Converte a mensagem em linguagem natural num JSON estruturado.
+    Motor principal: Gemini Flash-Lite (quando GEMINI_API_KEY está presente),
+    com fallback automático para a Groq se o Gemini falhar ou estourar cota.
+
     Suporta 7 ações: conversar, pedir_dados, registrar, pedir_periodo, relatorio, gerenciar, abrir
     — e, quando `editando` traz o lançamento que o usuário está corrigindo, a 8ª: corrigir.
+    `provedor` ('gemini' | 'groq' | None) força um motor específico nos testes comparativos.
     """
-    client = _get_client()
     hoje = datetime.now(ZoneInfo("America/Sao_Paulo")).strftime("%Y-%m-%d")
     # As categorias do usuário entram no prompt para a IA escolher UMA delas, em
     # vez de inventar um nome a cada mensagem (era assim que surgiam "Roupas" e
@@ -97,7 +225,7 @@ Você NUNCA responde em texto livre: sua saída é SEMPRE um único objeto JSON 
 ==================== REGRA DE OURO: NÃO ALUCINE ====================
 - Registre APENAS o que o usuário informou. Nunca invente valor, tipo (entrada/saída), categoria, descrição ou data.
 - Se faltar o VALOR, ou não der para saber com certeza se é entrada ou saída, use "pedir_dados". Nunca presuma.
-- Nesta etapa você NÃO tem acesso ao histórico nem ao saldo do usuário. Portanto nunca afirme saldos, totais ou transações passadas. Se perguntarem algo como "quanto gastei?", trate como pedido de relatório ("pedir_periodo" ou "relatorio").
+- Você NÃO tem acesso ao histórico nem ao saldo do usuário na conversa. Portanto nunca afirme saldos, totais ou transações passadas. Se perguntarem algo como "quanto gastei?" ou "qual é o meu saldo?", trate SEMPRE como pedido de relatório ("pedir_periodo" se não disseram o período, ou "relatorio" se disseram).
 - A categoria é SEMPRE uma das CATEGORIAS DO USUÁRIO (lista no fim destas instruções), escrita exatamente como está lá. Escolha a que melhor combina com a descrição (ex.: "mercado" → Alimentação; "uber" → Transporte). Sem base clara, use "Outros". Nunca invente categoria fora da lista.
 - Se o usuário quiser ver, criar, renomear ou excluir CATEGORIAS, use a ação "abrir" com "tela": "categorias".
 
@@ -189,37 +317,28 @@ Use quando o usuário quiser ver/mexer nas CATEGORIAS ("categorias"), saber o PL
 - CATEGORIAS DO USUÁRIO: {lista_categorias}
 """
     # O que muda de pessoa para pessoa (categorias) ou de dia para dia (data)
-    # fica SÓ no fim do prompt, de propósito: a Groq reaproveita do cache o
-    # começo idêntico entre chamadas, e token em cache não conta na cota
-    # diária. Uma variável no meio quebrava o cache de tudo que vinha depois.
+    # fica SÓ no fim do prompt, de propósito: tanto o Gemini quanto a Groq
+    # reaproveitam do cache o começo idêntico entre chamadas.
     if editando:
         system_prompt += _prompt_modo_edicao(editando)
 
-    response = _chamar_groq(
-        client,
-        messages=[
-            {
-                "role": "system",
-                "content": system_prompt,
-            },
-            {
-                "role": "user",
-                "content": text,
-            }
-        ],
-        model=GROQ_MODEL,
-        temperature=0.0,
-        response_format={"type": "json_object"}
-    )
-    _logar_uso(response)
+    if provedor == "gemini":
+        return _parsear_json(_chamar_gemini(system_prompt, text, temperature=0.0, json_mode=True))
+    if provedor == "groq":
+        return _parsear_json(_completar_groq(system_prompt, text, temperature=0.0, json_mode=True))
 
-    result = response.choices[0].message.content.strip()
-        
-    try:
-        dados = json.loads(result)
-        return dados
-    except json.JSONDecodeError:
-        raise Exception(f"A IA não retornou um JSON válido: {result}")
+    if _chave_gemini():
+        try:
+            return _parsear_json(_chamar_gemini(system_prompt, text, temperature=0.0, json_mode=True))
+        except Exception as erro_gemini:
+            if not _chave_groq():
+                raise
+            logging.warning(
+                "Gemini falhou em extract_transaction (%s); acionando Groq de reserva.",
+                type(erro_gemini).__name__,
+            )
+
+    return _parsear_json(_completar_groq(system_prompt, text, temperature=0.0, json_mode=True))
 
 
 def _prompt_modo_edicao(g: dict) -> str:
@@ -314,7 +433,7 @@ def _resumir_transacoes(transactions: list) -> str:
     return json.dumps(resumo, ensure_ascii=False, indent=2)
 
 
-def generate_financial_tips(transactions: list) -> str:
+def generate_financial_tips(transactions: list, *, provedor: str | None = None) -> str:
     """
     Recebe a lista de transações do período e usa a IA para gerar dicas financeiras
     personalizadas com base nos dados reais do usuário (RAG).
@@ -323,10 +442,9 @@ def generate_financial_tips(transactions: list) -> str:
     o LLM, para o prompt não crescer com o tamanho do período (ver a docstring da
     função para o contexto do timeout na Vercel).
     """
-    client = _get_client()
-
     # Monta o contexto (resumo agregado) para a IA analisar
     dados_texto = _resumir_transacoes(transactions)
+    user_prompt = f"Aqui está o resumo financeiro do período para análise:\n{dados_texto}"
 
     system_prompt = """Você é o LekoAIFinance, um consultor de educação financeira direto, prático e acolhedor.
 Você vai receber, em JSON, um RESUMO AGREGADO das transações reais de um período do usuário (totais de entradas/saídas, saldo, somatório por categoria e as maiores saídas). Analise APENAS esses dados.
@@ -347,21 +465,20 @@ Formato exato:
 
 Responda em texto simples, NÃO retorne JSON."""
 
-    response = _chamar_groq(
-        client,
-        messages=[
-            {
-                "role": "system",
-                "content": system_prompt,
-            },
-            {
-                "role": "user",
-                "content": f"Aqui está o resumo financeiro do período para análise:\n{dados_texto}",
-            }
-        ],
-        model=GROQ_MODEL,
-        temperature=0.7,
-    )
-    _logar_uso(response)
+    if provedor == "gemini":
+        return _chamar_gemini(system_prompt, user_prompt, temperature=0.7, json_mode=False)
+    if provedor == "groq":
+        return _completar_groq(system_prompt, user_prompt, temperature=0.7, json_mode=False)
 
-    return response.choices[0].message.content.strip()
+    if _chave_gemini():
+        try:
+            return _chamar_gemini(system_prompt, user_prompt, temperature=0.7, json_mode=False)
+        except Exception as erro_gemini:
+            if not _chave_groq():
+                raise
+            logging.warning(
+                "Gemini falhou em generate_financial_tips (%s); acionando Groq de reserva.",
+                type(erro_gemini).__name__,
+            )
+
+    return _completar_groq(system_prompt, user_prompt, temperature=0.7, json_mode=False)
