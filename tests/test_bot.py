@@ -1064,5 +1064,105 @@ class TestTraducaoDo429(unittest.TestCase):
         self.assertFalse(e.diaria)
 
 
+class TestGeminiComFallbackGroq(unittest.TestCase):
+    """Gemini Flash-Lite como motor principal e Groq como reserva automática."""
+
+    def _resp_gemini(self, texto: str):
+        corpo = json.dumps({
+            "candidates": [{"content": {"parts": [{"text": texto}]}}],
+            "usageMetadata": {"promptTokenCount": 100, "candidatesTokenCount": 20},
+        }).encode("utf-8")
+        cm = mock.MagicMock()
+        cm.__enter__.return_value.read.return_value = corpo
+        return cm
+
+    def test_usa_gemini_como_motor_principal_sem_chamar_groq(self):
+        from tools import llm_router as lr
+        capturado = {}
+
+        def falso_urlopen(req, timeout=None):
+            capturado["url"] = req.full_url
+            capturado["headers"] = {k.lower(): v for k, v in req.header_items()}
+            return self._resp_gemini('{"acao": "conversar", "mensagem": "Olá!"}')
+
+        with mock.patch.dict(os.environ, {"GEMINI_API_KEY": "chave-gemini", "GROQ_API_KEY": "chave-groq"}), \
+             mock.patch("urllib.request.urlopen", side_effect=falso_urlopen), \
+             mock.patch.object(lr, "_completar_groq") as groq_fn:
+            dados = lr.extract_transaction("oi")
+
+        self.assertEqual(dados, {"acao": "conversar", "mensagem": "Olá!"})
+        groq_fn.assert_not_called()
+        self.assertIn("gemini-3.5-flash-lite:generateContent", capturado["url"])
+        self.assertNotIn("chave-gemini", capturado["url"])  # chave nunca vai na URL
+        self.assertEqual(capturado["headers"].get("x-goog-api-key"), "chave-gemini")
+
+    def test_cai_na_groq_quando_gemini_falha_ou_estoura_cota(self):
+        import urllib.error
+        from tools import llm_router as lr
+        erros = [
+            urllib.error.URLError("timeout"),
+            urllib.error.HTTPError("https://x", 429, "Too Many Requests", {}, io.BytesIO(b"quota per minute")),
+            urllib.error.HTTPError("https://x", 503, "Unavailable", {}, io.BytesIO(b"overloaded")),
+        ]
+        for err in erros:
+            with mock.patch.dict(os.environ, {"GEMINI_API_KEY": "chave-gemini", "GROQ_API_KEY": "chave-groq"}), \
+                 mock.patch("urllib.request.urlopen", side_effect=err), \
+                 mock.patch.object(lr, "_completar_groq",
+                                   return_value='{"acao": "conversar", "mensagem": "veio da groq"}') as groq_fn:
+                dados = lr.extract_transaction("oi")
+            self.assertEqual(dados["mensagem"], "veio da groq")
+            groq_fn.assert_called_once()
+
+    def test_cai_na_groq_quando_gemini_devolve_json_invalido(self):
+        from tools import llm_router as lr
+        with mock.patch.dict(os.environ, {"GEMINI_API_KEY": "chave-gemini", "GROQ_API_KEY": "chave-groq"}), \
+             mock.patch("urllib.request.urlopen", return_value=self._resp_gemini("não é json")), \
+             mock.patch.object(lr, "_completar_groq",
+                               return_value='{"acao": "conversar", "mensagem": "salvo pela groq"}') as groq_fn:
+            dados = lr.extract_transaction("oi")
+        self.assertEqual(dados["mensagem"], "salvo pela groq")
+        groq_fn.assert_called_once()
+
+    def test_ambos_sem_cota_propaga_limite_ia(self):
+        import urllib.error
+        from tools import llm_router as lr
+        erro_429 = urllib.error.HTTPError("https://x", 429, "Quota", {}, io.BytesIO(b"RequestsPerDay"))
+        with mock.patch.dict(os.environ, {"GEMINI_API_KEY": "chave-gemini", "GROQ_API_KEY": "chave-groq"}), \
+             mock.patch("urllib.request.urlopen", side_effect=erro_429), \
+             mock.patch.object(lr, "_completar_groq", side_effect=lr.LimiteIA(diaria=True)):
+            with self.assertRaises(lr.LimiteIA) as ctx:
+                lr.extract_transaction("gastei 50")
+            self.assertTrue(ctx.exception.diaria)
+
+    def test_sem_groq_configurada_traduz_429_do_gemini_em_limite_ia(self):
+        import urllib.error
+        from tools import llm_router as lr
+        erro_dia = urllib.error.HTTPError("https://x", 429, "Quota", {}, io.BytesIO(b"GenerateRequestsPerDay"))
+        with mock.patch.dict(os.environ, {"GEMINI_API_KEY": "chave-gemini", "GROQ_API_KEY": ""}), \
+             mock.patch("urllib.request.urlopen", side_effect=erro_dia):
+            with self.assertRaises(lr.LimiteIA) as ctx:
+                lr.extract_transaction("gastei 50")
+            self.assertTrue(ctx.exception.diaria)
+
+    def test_sem_gemini_key_vai_direto_para_groq(self):
+        from tools import llm_router as lr
+        with mock.patch.dict(os.environ, {"GEMINI_API_KEY": "", "GROQ_API_KEY": "chave-groq"}), \
+             mock.patch("urllib.request.urlopen") as uopen, \
+             mock.patch.object(lr, "_completar_groq",
+                               return_value='{"acao": "conversar", "mensagem": "direto groq"}'):
+            dados = lr.extract_transaction("oi")
+        uopen.assert_not_called()
+        self.assertEqual(dados["mensagem"], "direto groq")
+
+    def test_dicas_financeiras_tambem_usam_gemini_e_fallback(self):
+        from tools import llm_router as lr
+        with mock.patch.dict(os.environ, {"GEMINI_API_KEY": "chave-gemini", "GROQ_API_KEY": "chave-groq"}), \
+             mock.patch("urllib.request.urlopen", return_value=self._resp_gemini("💡 Dica 1\n📌 Dica 2\n✅ Dica 3")), \
+             mock.patch.object(lr, "_completar_groq") as groq_fn:
+            dicas = lr.generate_financial_tips([GASTO])
+        self.assertIn("Dica 1", dicas)
+        groq_fn.assert_not_called()
+
+
 if __name__ == "__main__":
     unittest.main()

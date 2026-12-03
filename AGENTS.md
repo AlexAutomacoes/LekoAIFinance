@@ -317,14 +317,18 @@ ouro do módulo: *nada ali pode derrubar o `/start`* — qualquer falha vira log
 
 ## 8. A Camada 2 (IA) — como mexer sem quebrar
 
-`tools/llm_router.py` usa **Groq**. Modelo em `GROQ_MODEL`
-(padrão `openai/gpt-oss-120b`), centralizado numa constante de propósito.
+`tools/llm_router.py` usa o **Gemini Flash-Lite** como motor principal (`GEMINI_MODEL`, padrão
+`gemini-3.5-flash-lite`, via REST `v1beta` sem SDK extra para não pesar o cold start da Vercel)
+e mantém a **Groq** (`GROQ_MODEL`, padrão `openai/gpt-oss-120b`) como **reserva automática**
+(fallback): se o Gemini falhar, der timeout (6s, deixando margem dentro dos 10s da Vercel) ou
+estourar cota (`429`), a chamada cai transparente para a Groq sem derrubar a mensagem do cliente.
+Se `GEMINI_API_KEY` não estiver definida no ambiente, a Groq atende direto.
 
-> **Cuidado conhecido:** a Groq descontinua modelos periodicamente, e isso quebra
-> **todas** as mensagens de uma vez com `404 model_not_found`. Já aconteceu duas
+> **Cuidado conhecido (Groq):** a Groq descontinua modelos periodicamente, e isso quebra
+> chamadas com `404 model_not_found`. Já aconteceu duas
 > vezes: `llama3-8b-8192` → `llama-3.3-70b-versatile` → `openai/gpt-oss-120b`.
-> Se o bot parou de entender tudo, **suspeite disso primeiro**.
-> Modelos válidos da conta: `client.models.list()`.
+> Modelos válidos da conta Groq: `client.models.list()`. No Gemini, atenção a modelos antigos
+> descontinuados para contas novas (ex.: `gemini-2.5-flash-lite` → `gemini-3.5-flash-lite`).
 
 `extract_transaction` roda com **JSON Mode** (`response_format={"type": "json_object"}`)
 e `temperature=0.0` — blindagem contra erro de parse e markdown no meio do JSON.
