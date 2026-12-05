@@ -34,4 +34,4 @@ jobs:
           # Notificação ao N2 (Alex) no Telegram.
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           ADMIN_TELEGRAM_IDS: ${{ secrets.ADMIN_TELEGRAM_IDS }}
-        run: python -m tools.suporte_n1_triagem
+        run: python -m agentes.suporte_n1_triagem

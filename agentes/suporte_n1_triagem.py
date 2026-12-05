@@ -1,7 +1,7 @@
 """
 Triagem de Suporte N1 — versão de PRODUÇÃO (GitHub Actions).
 
-Diferença para o agente do Kiro (.kiro/agents/suporte-n1.json):
+Diferença para o agente local (agentes/suporte-n1.json):
   - O "cérebro" aqui NÃO é o Kiro nem o CLI local; é uma chamada à Groq (o mesmo
     provider e modelo que o bot já usa na Camada 2). Isso permite rodar na nuvem
     do GitHub, sem depender do PC do Alex ligado.

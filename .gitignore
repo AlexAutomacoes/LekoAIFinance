@@ -9,9 +9,10 @@ node_modules/
 # Segredos
 .env
 
-# SO / temporarios
+# SO / temporarios / configs locais de agentes
 .DS_Store
 .tmp/
+.claude/
 
 # Extratos bancários usados em teste: dado pessoal, nunca vai pro Git
 *.ofx

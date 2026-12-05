@@ -397,7 +397,7 @@ def _cliente_do_chamado(chamado: dict):
     """
     (telegram_id, nome) de quem abriu, a partir do test_name 'telegram:<id> (Nome)'.
     (None, None) se o chamado não veio de um cliente (ex.: aberto pelo CI).
-    Mesma regra do tools/suporte_n1_triagem.py, que roda fora deste módulo.
+    Mesma regra do agentes/suporte_n1_triagem.py, que roda fora deste módulo.
     """
     tn = (chamado.get("test_name") or "").strip()
     if not tn.startswith("telegram:"):

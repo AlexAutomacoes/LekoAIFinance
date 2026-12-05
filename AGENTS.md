@@ -384,46 +384,51 @@ tools/
   extrato.py               leitura de extrato OFX + categorias por regras — módulo PURO
   payment_service.py       Stripe: webhook + criar checkout (PIX/cartão/assinatura)
   chamados_service.py      /api/chamados — dashboard de chamados
-  suporte_n1.py            braço determinístico do agente do Kiro (CLI, saída JSON)
-  suporte_n1_triagem.py    N1 de PRODUÇÃO (Groq + API pública), roda no GitHub Actions
   quiz_link.py             deep link do quiz do parceiro (Supabase separado)
   pdf_report.py            relatório em PDF
   excel_report.py          relatório em .xlsx
   telegram_bot.py          bot LOCAL em polling (dev); produção usa o webhook
-  test_quiz_link.py        teste manual do vínculo do quiz (não roda no CI)
   assets/                  Guia do Usuário em PDF (enviado pelo /manual)
+agentes/
+  suporte_n1_triagem.py    N1 de PRODUÇÃO (Groq + API pública), roda no GitHub Actions
+  suporte_n1.py            braço determinístico CLI do agente local (saída JSON)
+  suporte-n1.json          definição/prompt do agente local de suporte N1
+tests/
+  test_bot.py              suíte principal do bot, paywall, LLM router e categorias
+  test_chamados.py         testes do serviço de chamados e notificação ao cliente
+  test_extrato.py          testes da leitura e categorização de extrato OFX
+  test_quiz_link.py        teste manual do vínculo do quiz (não roda no CI)
 public/dashboard.html      Central de Atendimento: filas N1/N2 + Monitoramento (login via Supabase Auth)
 architecture/              POPs da Camada 1 + migração de chamados
 sql/                       migrações (idempotentes e aditivas)
 .github/workflows/         production-tests.yml (10h BRT) + suporte-n1.yml (triagem, 11h BRT)
-.kiro/agents/              definição do agente de suporte N1
 ```
 
 ---
 
 ## 11. O agente de suporte N1
 
-`.kiro/agents/suporte-n1.json` define um agente que **tria os chamados** do
+`agentes/suporte-n1.json` define um agente que **tria os chamados** do
 dashboard: lê o chamado, consulta o código (**somente leitura**), resolve o que
 consegue e escala o resto para o N2 (Alex) com parecer.
 
 Ele **nunca escreve no banco nem manda Telegram por conta própria**. Toda a I/O
-passa por comandos de `tools/suporte_n1.py`, que imprimem **uma linha JSON** no
+passa por comandos de `agentes/suporte_n1.py`, que imprimem **uma linha JSON** no
 stdout:
 
 ```bash
-python -m tools.suporte_n1 listar
-python -m tools.suporte_n1 resolver --id <ID> --nota "..."
-python -m tools.suporte_n1 escalar  --id <ID> --nota "..."
-python -m tools.suporte_n1 notificar --texto "<resumo da rodada>"
-python -m tools.suporte_n1 consultar-usuario   --telegram-id <id>
-python -m tools.suporte_n1 consultar-transacoes --telegram-id <id> --limite 20
+python -m agentes.suporte_n1 listar
+python -m agentes.suporte_n1 resolver --id <ID> --nota "..."
+python -m agentes.suporte_n1 escalar  --id <ID> --nota "..."
+python -m agentes.suporte_n1 notificar --texto "<resumo da rodada>"
+python -m agentes.suporte_n1 consultar-usuario   --telegram-id <id>
+python -m agentes.suporte_n1 consultar-transacoes --telegram-id <id> --limite 20
 ```
 
 Referência de latência: **cold start ~2200 ms é normal**; latência normal
 fica em ~154–171 ms; o CI abre chamado acima de 3000 ms.
 
-### O N1 de produção (`tools/suporte_n1_triagem.py`)
+### O N1 de produção (`agentes/suporte_n1_triagem.py`)
 
 Versão que roda **sozinha no GitHub Actions** (`.github/workflows/suporte-n1.yml`,
 11h BRT, 1h depois do CI). Duas diferenças de propósito em relação ao agente do Kiro:

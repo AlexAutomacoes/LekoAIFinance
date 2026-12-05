@@ -16,18 +16,18 @@ Convenção de status (a tabela só tem 3 valores):
 
 Uso (linha de comando, sempre imprime UMA linha JSON no stdout):
 
-  python -m tools.suporte_n1 listar
+  python -m agentes.suporte_n1 listar
       Lista os chamados abertos (type erro/melhoria/latencia), mais recentes
       primeiro. NÃO inclui os de type=status (são o heartbeat do CI).
 
-  python -m tools.suporte_n1 resolver --id <ID> --nota "texto da solução"
+  python -m agentes.suporte_n1 resolver --id <ID> --nota "texto da solução"
       Fecha o chamado: status=resolvido + resolution_note.
 
-  python -m tools.suporte_n1 escalar --id <ID> --nota "parecer para o N2"
+  python -m agentes.suporte_n1 escalar --id <ID> --nota "parecer para o N2"
       Escala: status=ignorado + resolution_note. NÃO notifica sozinho — o agente
       decide o que mandar no resumo do Telegram no fim da triagem.
 
-  python -m tools.suporte_n1 notificar --texto "resumo para o admin"
+  python -m agentes.suporte_n1 notificar --texto "resumo para o admin"
       Manda uma mensagem no Telegram para cada ID em ADMIN_TELEGRAM_IDS.
 
 As credenciais vêm do ambiente (mesmas do bot): SUPABASE_URL, SUPABASE_KEY,

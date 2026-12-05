@@ -175,16 +175,19 @@ LekoAIFinance/
 ├── sql/                 # Migrações do Supabase (idempotentes e aditivas)
 ├── public/
 │   └── dashboard.html   # Dashboard de chamados
-├── docs_monetizacao/    # Documentos de produto da monetização
-├── .kiro/agents/        # Agente de IA de suporte N1
+├── agentes/             # Agentes de suporte N1 (produção no GitHub Actions + CLI local)
+│   ├── suporte_n1_triagem.py
+│   ├── suporte_n1.py
+│   └── suporte-n1.json
+├── tests/               # Suíte de testes unitários + teste manual do quiz
 └── tools/               # Camadas 2 e 3 — Python (IA, Telegram, Supabase, pagamento)
     ├── message_handler.py
     ├── llm_router.py
     ├── db_manager.py
     ├── subscription.py
+    ├── extrato.py
     ├── payment_service.py
     ├── chamados_service.py
-    ├── suporte_n1.py
     ├── quiz_link.py
     ├── pdf_report.py
     ├── excel_report.py
