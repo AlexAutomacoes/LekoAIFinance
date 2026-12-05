@@ -1,0 +1,52 @@
+name: LekoAI Notificações de Inatividade
+
+on:
+  schedule:
+    # Janelas em BRT (UTC-3):
+    #   06h30 BRT (09h30 UTC) — manhã (06h-08h)
+    #   12h00 BRT (15h00 UTC) — meio do dia
+    #   18h30 BRT (21h30 UTC) — fim do dia (18h-19h)
+    - cron: '30 9 * * *'
+    - cron: '0 15 * * *'
+    - cron: '30 21 * * *'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Simular sem enviar mensagens no Telegram'
+        required: false
+        default: 'false'
+        type: choice
+        options:
+          - 'false'
+          - 'true'
+
+jobs:
+  notificar-inativos:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Disparar rodada de notificações
+        env:
+          NOTIFICACOES_API: https://leko-ai-finance-ruddy.vercel.app/api/notificacoes
+          DASHBOARD_TOKEN: ${{ secrets.DASHBOARD_TOKEN }}
+          DRY_RUN: ${{ github.event.inputs.dry_run || 'false' }}
+        run: |
+          python3 - << 'EOF'
+          import json
+          import os
+          import urllib.request
+
+          url = os.environ["NOTIFICACOES_API"]
+          token = os.environ.get("DASHBOARD_TOKEN", "")
+          if not token:
+              raise SystemExit("DASHBOARD_TOKEN ausente nos secrets.")
+
+          dry_run = os.environ.get("DRY_RUN", "false").lower() == "true"
+          data = json.dumps({"dry_run": dry_run}).encode("utf-8")
+          req = urllib.request.Request(url, data=data, method="POST")
+          req.add_header("Content-Type", "application/json")
+          req.add_header("Authorization", f"Bearer {token}")
+
+          with urllib.request.urlopen(req, timeout=25) as resp:
+              print(f"HTTP {resp.status}: {resp.read().decode('utf-8')}")
+          EOF

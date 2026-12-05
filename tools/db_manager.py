@@ -466,3 +466,52 @@ def apagar_importados(user_id: int, importacao_id: int) -> int:
     resp = (_get_client().table("gastos").delete()
             .eq("user_id", user_id).eq("importacao_id", importacao_id).execute())
     return len(resp.data)
+
+
+# ---------------------------------------------------------------------------
+# Notificações de inatividade (etapa 7)
+# ---------------------------------------------------------------------------
+def registrar_atividade_usuario(user_id: int) -> None:
+    """
+    Carimba a última interação do usuário e reseta o ciclo de notificações
+    (ultima_notificacao_dias = None) para que uma futura inatividade recomece
+    do marco de 3 dias.
+    """
+    agora = datetime.now(timezone.utc).isoformat()
+    (_get_client().table("users")
+     .update({"ultimo_uso_em": agora, "ultima_notificacao_dias": None})
+     .eq("id", user_id)
+     .execute())
+
+
+def listar_usuarios_para_notificar(limite: int = 1000) -> list:
+    """
+    Retorna usuários com notificações ativas para avaliação de inatividade.
+    Filtra apenas quem ainda não atingiu o teto de 30 dias (ou ainda é NULL).
+    """
+    resp = (_get_client().table("users")
+            .select("id, telegram_id, name, plan_type, subscription_expires_at, "
+                    "plano_escolhido_em, created_at, ultimo_uso_em, "
+                    "ultima_notificacao_dias, ultima_notificacao_em, notificacoes_ativas")
+            .eq("notificacoes_ativas", True)
+            .or_("ultima_notificacao_dias.is.null,ultima_notificacao_dias.lt.30")
+            .limit(limite)
+            .execute())
+    return resp.data or []
+
+
+def marcar_notificacao_enviada(user_id: int, dias: int) -> None:
+    """Registra o marco enviado para não repetir nem regredir na próxima rodada."""
+    agora = datetime.now(timezone.utc).isoformat()
+    (_get_client().table("users")
+     .update({"ultima_notificacao_dias": dias, "ultima_notificacao_em": agora})
+     .eq("id", user_id)
+     .execute())
+
+
+def desativar_notificacoes_usuario(user_id: int) -> None:
+    """Desativa notificações quando o usuário bloqueia o bot no Telegram (403)."""
+    (_get_client().table("users")
+     .update({"notificacoes_ativas": False})
+     .eq("id", user_id)
+     .execute())
