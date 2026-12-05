@@ -91,6 +91,7 @@ class BaseBot(unittest.TestCase):
             "renomear_categoria": ("renomeada", 4),
             "excluir_categoria": 4,
             "salvar_etapa_categoria": None,
+            "registrar_atividade_usuario": None,
         }.items():
             pat = mock.patch(alvo + nome, return_value=valor)
             self.p[nome] = pat.start()

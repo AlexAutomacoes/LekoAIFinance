@@ -88,6 +88,7 @@ O runtime Python da Vercel aceita **um único entrypoint**. Por isso
 | `POST /api/telegram` | webhook do Telegram (exige `X-Telegram-Bot-Api-Secret-Token`) |
 | `/api/chamados*` | `tools/chamados_service.py` |
 | `/api/pagamento*` | `tools/payment_service.py` (webhook da Stripe) |
+| `/api/notificacoes*` | `tools/notificacoes_service.py` (rodada diária de retenção) |
 
 **Não crie novos arquivos em `api/`.** Se precisar de uma rota nova, adicione o
 despacho dentro de `api/telegram.py` e ponha a regra de negócio num módulo de
@@ -115,6 +116,10 @@ despacho dentro de `api/telegram.py` e ponha a regra de negócio num módulo de
 | `edicao_iniciada_em` | expira edição abandonada (30 min) |
 | `categoria_etapa` | `NULL` \| `nova` \| `renomear:<id>` — a próxima mensagem é o nome de uma categoria |
 | `categoria_iniciada_em` | expira a espera do nome (30 min) |
+| `ultimo_uso_em` | última interação real do usuário no bot |
+| `ultima_notificacao_dias` | último marco enviado (`3`, `7`, `14`, `30`); volta a `NULL` quando usa |
+| `ultima_notificacao_em` | carimbo do último envio (evita disparo duplo no mesmo dia) |
+| `notificacoes_ativas` | `true` por padrão; vira `false` se o usuário bloquear o bot (`403`) |
 
 > O estado do `/chamado` mora em `users` de propósito: o bot já lê a linha
 > inteira do usuário em **toda** mensagem (`get_or_create_user_row`), então

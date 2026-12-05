@@ -41,6 +41,7 @@ from tools.db_manager import (
     trocar_status_importacao,
     inserir_importados,
     apagar_importados,
+    registrar_atividade_usuario,
     CATEGORIA_RESERVA,
 )
 from tools.llm_router import LimiteIA, extract_transaction, generate_financial_tips
@@ -586,12 +587,21 @@ MSG_LISTA = (f"🧾 Seus últimos {LIMITE_LISTA_LANCAMENTOS} lançamentos.\n"
              "Toque no que você quer corrigir ou excluir 👇")
 
 
+def _registrar_atividade(user_id: int) -> None:
+    """Atualiza o último uso sem nunca derrubar o atendimento em caso de falha."""
+    try:
+        registrar_atividade_usuario(user_id)
+    except Exception as e:  # noqa: BLE001
+        logging.warning(f"Falha ao registrar atividade do usuário {user_id}: {e}")
+
+
 def tratar_clique_lancamento(data: str, telegram_id: int, first_name: str) -> list:
     """Clique num dos botões g|... (ver acima). Devolve a lista de respostas."""
     partes = data.split("|")
     acao = partes[1] if len(partes) > 1 else ""
     row = get_or_create_user_row(telegram_id, first_name)
     user_id = row["id"]
+    _registrar_atividade(user_id)
 
     if acao == "lista":
         return _lista_lancamentos(user_id, MSG_LISTA)
@@ -870,6 +880,7 @@ def tratar_clique_categoria(data: str, telegram_id: int, first_name: str) -> lis
     acao = partes[1] if len(partes) > 1 else ""
     row = get_or_create_user_row(telegram_id, first_name)
     user_id = row["id"]
+    _registrar_atividade(user_id)
 
     if acao == "lista":
         return _lista_categorias(user_id)
@@ -1076,6 +1087,7 @@ def processar_extrato(nome_arquivo: str, tamanho: int, baixar, telegram_id: int,
     """
     try:
         row = get_or_create_user_row(telegram_id, first_name)
+        _registrar_atividade(row["id"])
         if _precisa_escolher_plano(row):
             return [_menu_planos(MSG_ESCOLHA_PLANO, gratis="escolher")]
         bloqueio = _gate(row, ACAO_IMPORTAR_EXTRATO, "importar-extrato")
@@ -1171,6 +1183,7 @@ def tratar_clique_importacao(data: str, telegram_id: int, first_name: str) -> li
 
     row = get_or_create_user_row(telegram_id, first_name)
     user_id = row["id"]
+    _registrar_atividade(user_id)
     # Filtra pelo dono: um id forjado de outra pessoa cai como "não encontrada".
     imp = get_importacao(user_id, importacao_id)
     if imp is None:
@@ -1236,6 +1249,7 @@ def process_message(text: str, telegram_id: int, first_name: str, _dados_ia: dic
     try:
         user_row, is_new = get_or_create_user_row(telegram_id=telegram_id, name=first_name, retornar_criado=True)
         internal_id = user_row["id"]
+        _registrar_atividade(internal_id)
 
         texto = (text or "").strip()
         comando = texto.lower()

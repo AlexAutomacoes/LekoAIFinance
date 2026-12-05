@@ -208,6 +208,9 @@ class handler(BaseHTTPRequestHandler):
     def _is_pagamento(self) -> bool:
         return urllib.parse.urlparse(self.path).path.startswith("/api/pagamento")
 
+    def _is_notificacoes(self) -> bool:
+        return urllib.parse.urlparse(self.path).path.startswith("/api/notificacoes")
+
     def _reply_json(self, status: int, body) -> None:
         self.send_response(status)
         self.send_header("Access-Control-Allow-Origin", "*")
@@ -272,6 +275,20 @@ class handler(BaseHTTPRequestHandler):
                 from tools.message_handler import resposta_manual
                 enviar_respostas(notificar["telegram_id"], resposta_manual())
 
+    def _notificacoes_post(self):
+        from tools import notificacoes_service
+        try:
+            length = int(self.headers.get("Content-Length", 0))
+            body = json.loads(self.rfile.read(length)) if length else {}
+        except Exception as e:
+            return self._reply_json(400, {"error": f"JSON invalido: {e}"})
+        try:
+            status, resp = notificacoes_service.processar_rodada(self.headers, body)
+        except Exception as e:
+            logging.error(f"erro em /api/notificacoes: {e}", exc_info=True)
+            status, resp = 500, {"error": str(e)}
+        self._reply_json(status, resp)
+
     def do_GET(self):
         if self._is_chamados():
             return self._chamados_get()
@@ -283,6 +300,8 @@ class handler(BaseHTTPRequestHandler):
             return self._chamados_post()
         if self._is_pagamento():
             return self._pagamento_post()
+        if self._is_notificacoes():
+            return self._notificacoes_post()
         try:
             # Segurança: se o WEBHOOK_SECRET estiver configurado, SEMPRE exigir o header correto.
             if WEBHOOK_SECRET:
